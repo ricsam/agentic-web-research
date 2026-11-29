@@ -94,10 +94,12 @@ Meaningful residuals/limitations:
 The immutable claim-template name is **`data`**, not `postgres-data`. Preserve:
 
 - StatefulSet `agentic-web-research-postgres`, template `data`, 2Gi,
-  `rook-ceph-block`, `ReadWriteOnce`, `Filesystem` (API default).
-- Existing PVC `data-agentic-web-research-postgres-0`, UID
-  `ced63750-0ecf-4d7d-8144-510b5dd627f6`, bound PV
-  `pvc-ba0414e3-2d78-42f3-9c1a-b0e64bde0819`. Never recreate or rename it.
+  `node-local` (since r5d.chat's Ceph exit, below; `rook-ceph-block` before), `ReadWriteOnce`, `Filesystem` (API
+  default).
+- Existing PVC `data-agentic-web-research-postgres-0`. Never recreate or rename it outside a reviewed window. Until
+  r5d.chat's Ceph exit: UID `ced63750-0ecf-4d7d-8144-510b5dd627f6`, bound PV
+  `pvc-ba0414e3-2d78-42f3-9c1a-b0e64bde0819` (RBD). Since then: a claim of the same name on a `node-local` PV on
+  `hetzner-kata-3` (below).
 - Accepted PostgreSQL 16 digest, UID/GID 70, fsGroup 70,
   `PGDATA=/var/lib/postgresql/data/pgdata`, full `/var/lib/postgresql/data`
   mount; no `subPath`/`subPathExpr`.
@@ -110,8 +112,24 @@ The immutable claim-template name is **`data`**, not `postgres-data`. Preserve:
   volumes and security contexts. App `command` and `args` remain **absent**,
   preserving the accepted image entrypoint; no `bun dist/server.js --no-migrate`
   override is introduced.
-- All three controllers target `hetzner-kata-2` with the installed nodepool
-  toleration and **no runtimeClassName** (ordinary pods).
+- All three controllers target `hetzner-kata-3` (`hetzner-kata-2` until r5d.chat's Ceph exit) with the installed
+  nodepool toleration plus kata-3's `r5d.dev/third-node` toleration, and **no runtimeClassName** (ordinary pods).
+
+## r5d.chat's Ceph exit (2026)
+
+The research copy moves off Ceph with r5d.chat itself, in production's window of ricsam/r5d-chat #129 (its
+`scripts/storage-node-local.sh` and deploy.md, "Storage on node-local"): the plan `ceph-exit-apps` of Octomerge
+session 8ab036ee, `$OTTI_ROOT/plans/ricsam-hetzner-server/ceph-exit-apps.md`. The window stops the app and SearXNG,
+rebinds `data-agentic-web-research-postgres-0` under its own name onto a `node-local` volume on `hetzner-kata-3`
+(hetzner-server's `infra/k8s/node-local/move-claim.sh rebind`, the copy proved by a manifest; the old RBD claim kept
+as `data-agentic-web-research-postgres-0-old` for 7 days, then deleted, by the owner's approval of 28 November 2026),
+recreates the StatefulSet with the class `node-local` in its template, and places all three controllers on kata-3
+with its toleration. There is no backup (the owner's decision: r5d.chat is a test project): losing kata-3's disk loses
+the research history.
+
+`values-r5d-chat.yaml` describes the state after that window. Never render it into the cluster before the window ran:
+the API server refuses the StatefulSet's changed claim template, and the Deployments would move to kata-3 without
+their database.
 
 Before any separately authorized live Helm operation, refresh the physical
 inventory, ownership state, PVC binding, external config reference and fence
