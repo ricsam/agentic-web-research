@@ -138,8 +138,10 @@ class ChartTests(unittest.TestCase):
             if "template" not in obj["spec"]:
                 continue
             pod = obj["spec"]["template"]["spec"]
-            self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "hetzner-kata-2"})
-            self.assertEqual(pod["tolerations"], [{"key": "r5d.xyz/nodepool", "operator": "Equal", "value": "kata", "effect": "NoSchedule"}])
+            self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "hetzner-kata-3"})
+            self.assertEqual(pod["tolerations"], [
+                {"key": "r5d.xyz/nodepool", "operator": "Equal", "value": "kata", "effect": "NoSchedule"},
+                {"key": "r5d.dev/third-node", "operator": "Equal", "value": "true", "effect": "NoSchedule"}])
             self.assertNotIn("runtimeClassName", pod)
             for container in pod["containers"] + pod.get("initContainers", []):
                 for mount in container.get("volumeMounts", []):
@@ -152,7 +154,7 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(claim["metadata"]["name"], "data")
         self.assertEqual(claim["spec"], {"accessModes": ["ReadWriteOnce"],
             "resources": {"requests": {"storage": "2Gi"}},
-            "storageClassName": "rook-ceph-block", "volumeMode": "Filesystem"})
+            "storageClassName": "node-local", "volumeMode": "Filesystem"})
         pod = self.pod("StatefulSet", "-postgres")
         postgres, guard = pod["containers"][0], pod["initContainers"][0]
         self.assertEqual(guard["name"], "migration-existing-pgdata-guard")

@@ -13,12 +13,19 @@ imagePullSecrets:
   - name: ghcr-pull
 existingSecret: r5d-chat-secrets
 
+# hetzner-kata-3 since r5d.chat's Ceph exit (ricsam/r5d-chat #129, production's window): kata-3 keeps its taint
+# r5d.dev/third-node=true:NoSchedule, so the placed Pods tolerate it. The window's script adds that toleration after
+# the installed ones, which stay, so this list matches the live objects in the same order.
 nodeSelector:
-  kubernetes.io/hostname: hetzner-kata-2
+  kubernetes.io/hostname: hetzner-kata-3
 tolerations:
   - key: r5d.xyz/nodepool
     operator: Equal
     value: kata
+    effect: NoSchedule
+  - key: r5d.dev/third-node
+    operator: Equal
+    value: "true"
     effect: NoSchedule
 # Deliberately no runtimeClassName: these are ordinary pods on this node.
 
@@ -47,7 +54,10 @@ resources:
 postgres:
   image: docker.io/library/postgres@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
   storageSize: 2Gi
-  storageClassName: rook-ceph-block
+  # node-local (hetzner-server infra/k8s/node-local: a directory on kata-3, Retain, bound to that node) since r5d.chat's
+  # Ceph exit. The window rebinds the claim under its own name (move-claim.sh rebind) and recreates the StatefulSet with
+  # this class in its template, which is immutable: a render before that window is refused by the API server.
+  storageClassName: node-local
   # Keep immutable template name data and its Filesystem/RWO defaults.
   # Retained claim: data-agentic-web-research-postgres-0. Never recreate it.
   existingDataGuard:
