@@ -98,8 +98,9 @@ The immutable claim-template name is **`data`**, not `postgres-data`. Preserve:
   default).
 - Existing PVC `data-agentic-web-research-postgres-0`. Never recreate or rename it outside a reviewed window. Until
   r5d.chat's Ceph exit: UID `ced63750-0ecf-4d7d-8144-510b5dd627f6`, bound PV
-  `pvc-ba0414e3-2d78-42f3-9c1a-b0e64bde0819` (RBD). Since then: a claim of the same name on a `node-local` PV on
-  `hetzner-kata-3` (below).
+  `pvc-ba0414e3-2d78-42f3-9c1a-b0e64bde0819` (RBD). Since then (4 December 2026, below): UID
+  `5b55899b-c1cf-4b72-9821-ef70fa775fa6`, bound PV `pvc-5b55899b-c1cf-4b72-9821-ef70fa775fa6` (`node-local`, Retain,
+  on `hetzner-kata-3`).
 - Accepted PostgreSQL 16 digest, UID/GID 70, fsGroup 70,
   `PGDATA=/var/lib/postgresql/data/pgdata`, full `/var/lib/postgresql/data`
   mount; no `subPath`/`subPathExpr`.
@@ -126,6 +127,12 @@ as `data-agentic-web-research-postgres-0-old` for 7 days, then deleted, by the o
 recreates the StatefulSet with the class `node-local` in its template, and places all three controllers on kata-3
 with its toleration. There is no backup (the owner's decision: r5d.chat is a test project): losing kata-3's disk loses
 the research history.
+
+**It ran on 4 December 2026** (r5d-chat's deploy.md, production's record): the app and SearXNG stopped at 01:04:15
+UTC; the copy proved at 01:06:36 (1,335 entries, 48.6 MB, PostgreSQL shut down cleanly); the StatefulSet recreated
+at 01:07:14; the row counts equal before and after (6 tables, 400 rows); its PostgreSQL, the app and SearXNG running
+and Ready on kata-3 from 01:07:38, 01:07:52 and 01:07:53, without restarts. The old claim
+`data-agentic-web-research-postgres-0-old` (the RBD volume above) is deleted from 11 December 2026.
 
 `values-r5d-chat.yaml` describes the state after that window. Never render it into the cluster before the window ran:
 the API server refuses the StatefulSet's changed claim template, and the Deployments would move to kata-3 without
