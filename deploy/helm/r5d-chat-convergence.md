@@ -202,3 +202,55 @@ Chromium revision (1234) and runtime configuration equal the 1.4.4 swap's.
 Side by side with the 1.4.4 swap it returned identical responses for the checks
 above, and both reject expired and untrusted-root certificates with the same
 errors. The service uses no `bun:sqlite` and no custom CA.
+
+## Chromium 161 package swap (19 December 2026)
+
+The service renders arbitrary pages in headless Chromium without Chromium's
+sandbox. This installation's Playwright 1.62.1 bundles Chromium 151.0.7922.34,
+which lacks the fixes for three Chromium bugs on CISA's known-exploited list:
+CVE-2026-85046 (fixed in 152), CVE-2026-87491 (153) and CVE-2026-125350 (157).
+Main moved to Playwright 1.66.1 in 596d273, but a main build still can't
+replace this installation's app (above). So `r5d-chat-runtime-swap.Dockerfile`
+now replaces only the packages:
+
+- It takes the `/app` tree of the running `sha256:1020260e…` and removes
+  playwright and playwright-core 1.62.1 and vite 7.3.6 from Bun's store
+  (`node_modules/.bun`). In their place it puts the packages that main's frozen
+  install builds into main's image: playwright and playwright-core 1.66.1
+  (Chromium 161.0.8219.4, browser revision 1260) and vite 7.3.8. It points the
+  six links that named the old versions at the new ones. The app never runs
+  vite. vite 7.3.8 (CVE-2026-140097, CVE-2026-112942) declares the same
+  dependencies and peers as 7.3.6, so its store directory keeps its links and
+  its peer suffix (`vite@7.3.8+2ee47c6a4cf30de9`).
+- Everything beneath `/app` is rebuilt on the same
+  `oven/bun:1.4.5@sha256:3aa040e5…`. `/ms-playwright` holds only Playwright
+  1.66.1's browsers: `chromium-1260`, `chromium_headless_shell-1260` and
+  `ffmpeg-1013`.
+- It is published as
+  `ghcr.io/ricsam/agentic-web-research:r5d-chat-sha-302810f-bun-1.4.5-playwright-1.66.1`
+  (`sha256:f4de9a22f023696ba3493b0dcbda7e8a2368fe4aa54e7b93f9cbf2d5bdc10e9b`).
+  No other tag moved.
+
+Checks against the running image:
+
+- **The `/app` tree:** outside the three replaced packages, 22,121 of 22,133
+  entries are identical in type, mode, owner, size, SHA-256, link target and
+  mtime. The other 12 are the six retargeted links and the six directories that
+  hold them or the replaced packages, which only have a new mtime. The new
+  packages equal those in main's image `sha256:1e55e3a0…` file for file.
+  `bun.lock` and `apps/admin/tsconfig.tsbuildinfo` are unchanged, so they still
+  name playwright 1.62.1 and vite 7.3.6.
+- **Beneath `/app`:** the same user, working directory, entrypoint, command and
+  environment, and one newer Debian package (libdbus-1-3 1.16.2-2 →
+  1.16.6-0+deb13u1).
+- **Side by side,** against the same PostgreSQL 16 and stub SearXNG/model
+  endpoints, the running image and the swap returned identical `/healthz`,
+  `/readyz`, website, admin, `/llms.txt`, private-URL rejection and `/v1/read`
+  (example.com) responses. Both completed the same `/v1/research` run (search,
+  `view_page`, submit) with identical events; the swap's render ran in
+  `chromium_headless_shell-1260`. A headless smoke test of both headless modes
+  and the app's renderer passed.
+
+`values-r5d-chat.yaml` keeps pinning `sha256:1020260e…` until the swap is
+rolled out. The rollout changes the pin and `test_chart.py` together, and its
+record goes here.
