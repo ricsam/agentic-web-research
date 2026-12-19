@@ -251,6 +251,40 @@ Checks against the running image:
   `chromium_headless_shell-1260`. A headless smoke test of both headless modes
   and the app's renderer passed.
 
-`values-r5d-chat.yaml` keeps pinning `sha256:1020260e…` until the swap is
-rolled out. The rollout changes the pin and `test_chart.py` together, and its
-record goes here.
+**Rolled out on 19 December 2026,** with the owner's approval ("agentic-web-research
+to Playwright 1.66.1, both deployments"). `values-r5d-chat.yaml` and
+`test_chart.py` pin `sha256:f4de9a22…` since then. Only the image changed, as in
+the earlier swaps: a `kubectl patch` of the Deployment's container image (the
+field manager of 23 November). Its JSON patch first tests the old digest. The
+image was pulled onto hetzner-kata-3 beforehand. Times UTC:
+
+- The Deployment's strategy is `Recreate`: the old Pod stopped at 05:29:47, and
+  the new Pod `agentic-web-research-5578db4759-gk5kq` started at 05:29:48 and was
+  Ready at 05:29:59. Research was unavailable for about 12 seconds. ReplicaSet
+  revision 6 runs it; revision 5 (`sha256:1020260e…`) stays at 0 replicas.
+- **Checks** (05:30):
+  - the Pod is Ready on kata-3 with 0 restarts, image ID `sha256:f4de9a22…`;
+  - Playwright is 1.66.1, and `/ms-playwright` holds only revision 1260;
+  - `/readyz` returns 200 (database, SearXNG, request-scoped LLM), also
+    through the API server's service proxy;
+  - `/v1/search` returns 200 with 3 results;
+  - `/v1/read` of `https://example.com/` returns 200, rendered by
+    `chromium_headless_shell-1260`: Example Domain, 958 Markdown characters,
+    the same as the old Pod returned at 05:29.
+  - `test_chart.py` with a sanitized snapshot of the live objects (05:35)
+    finds the app Deployment, PostgreSQL's StatefulSet and the three
+    Services equal to this overlay, whole spec, with the new digest. The only
+    residual is SearXNG's Pod template annotation
+    `kubectl.kubernetes.io/restartedAt: 2026-11-14T10:03:36+01:00`, from a
+    `kubectl rollout restart` on 14 November, which the chart doesn't render.
+- **Not run in production:** a model-backed `/v1/research` request. This
+  installation requires request-scoped model credentials
+  (`REQUEST_LLM_CONFIG_MODE=required`, which r5d.chat forwards from the chat's
+  model), and the rollout had none. The swap changes only Playwright, Chromium
+  and vite, and the full research flow ran side by side above.
+- **Rollback:** the old image is still on kata-3:
+
+  ```sh
+  kubectl --context ricsam -n r5d-chat patch deployment agentic-web-research --type=json \
+    -p '[{"op":"replace","path":"/spec/template/spec/containers/0/image","value":"ghcr.io/ricsam/agentic-web-research@sha256:1020260efbc86d648c157b8cd36471b29cca0da8c6c21bb16ec64cd8df50f819"}]'
+  ```

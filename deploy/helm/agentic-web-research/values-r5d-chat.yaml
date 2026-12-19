@@ -3,10 +3,11 @@
 # This is for an existing installation and retained PGDATA, not a fresh install.
 image:
   repository: ghcr.io/ricsam/agentic-web-research
-  # Bun 1.4.5 under the unchanged /app tree of the previously accepted
-  # sha256:8cdaa243... (tag sha-302810f), built by ../r5d-chat-runtime-swap.Dockerfile.
+  # Playwright 1.66.1 (Chromium 161) and vite 7.3.8 in the otherwise unchanged /app tree of the
+  # previously accepted sha256:8cdaa243... (tag sha-302810f), on Bun 1.4.5, built by
+  # ../r5d-chat-runtime-swap.Dockerfile (tag r5d-chat-sha-302810f-bun-1.4.5-playwright-1.66.1).
   # That app tree is not on main; see ../r5d-chat-convergence.md before replacing it.
-  digest: sha256:1020260efbc86d648c157b8cd36471b29cca0da8c6c21bb16ec64cd8df50f819
+  digest: sha256:f4de9a22f023696ba3493b0dcbda7e8a2368fe4aa54e7b93f9cbf2d5bdc10e9b
   pullPolicy: IfNotPresent
 
 imagePullSecrets:
