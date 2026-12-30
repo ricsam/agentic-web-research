@@ -8,7 +8,13 @@ const turndown = new TurndownService({
   bulletListMarker: "-"
 });
 
-const maxSourceHtmlChars = 2_000_000;
+// Only the start of a page is read when it holds more than this. A reader gets
+// at most 45,000 characters of its Markdown, so nothing after the first 100,000
+// characters of text could be among them. jsdom needs some 20 kB of memory and
+// 0.1 ms for each element.
+export const maxSourceHtmlChars = 2_000_000;
+export const maxPageTextChars = 100_000;
+export const maxPageElements = 20_000;
 
 const contentRootSelector = [
   "article",
@@ -158,30 +164,65 @@ function readabilityCandidate(document: Document) {
 }
 
 function selectCandidate(document: Document) {
-  const candidates: ExtractionCandidate[] = [];
-  const readability = readabilityCandidate(document);
-  if (readability) candidates.push(readability);
-
-  const seen = new Set<Element>();
-  for (const element of Array.from(document.querySelectorAll(contentRootSelector))) {
-    if (seen.has(element)) continue;
-    seen.add(element);
-    candidates.push(candidateFromElement(element, "semantic"));
-  }
-
-  if (document.body) {
-    candidates.push(candidateFromElement(document.body, "body"));
-  }
-
-  const acceptable = candidates.filter((candidate) => isReadableContent(candidate.metrics));
-  const semantic = acceptable
-    .filter((candidate) => candidate.method === "semantic")
+  // The other two only count when the page names no main part of its own, and
+  // each of them reads the whole page again.
+  const semantic = Array.from(document.querySelectorAll(contentRootSelector))
+    .map((element) => candidateFromElement(element, "semantic"))
+    .filter((candidate) => isReadableContent(candidate.metrics))
     .sort((a, b) => b.score - a.score);
   if (semantic[0]) return semantic[0];
 
-  const readabilityResult = acceptable.find((candidate) => candidate.method === "readability");
-  if (readabilityResult) return readabilityResult;
-  return acceptable.find((candidate) => candidate.method === "body");
+  const readability = readabilityCandidate(document);
+  if (readability && isReadableContent(readability.metrics)) return readability;
+
+  if (!document.body) return undefined;
+  const body = candidateFromElement(document.body, "body");
+  return isReadableContent(body.metrics) ? body : undefined;
+}
+
+/** The start of an HTML document that is too long to take in whole. */
+function cutSource(html: string) {
+  let end = Math.min(html.length, maxSourceHtmlChars);
+  const startTag = /<[a-z]/gi;
+  for (let elements = 0; startTag.exec(html) && startTag.lastIndex <= end; elements += 1) {
+    if (elements === maxPageElements) end = startTag.lastIndex - 2;
+  }
+  return html.slice(0, end);
+}
+
+/** Takes away what follows the first `maxPageTextChars` characters or
+ * `maxPageElements` elements, and says whether there was any. The browser does
+ * the same to a page before it hands it over (browserContent.ts). */
+function cutLongPage(root: Element) {
+  const nodes = root.ownerDocument.createTreeWalker(root);
+  let text = 0;
+  let elements = 0;
+  let cut = false;
+  const remove = (node: Node | null) => {
+    if (!node?.parentNode) return false;
+    node.parentNode.removeChild(node);
+    return (cut = true);
+  };
+  while (nodes.nextNode()) {
+    let last: Node = nodes.currentNode;
+    if (last.nodeType === 1) {
+      elements += 1;
+    } else if (last.nodeType === 3) {
+      const characters = last as Text;
+      const length = characters.data.replace(/\s+/g, " ").length;
+      if (length > maxPageTextChars) {
+        characters.data = characters.data.slice(0, maxPageTextChars);
+        cut = true;
+      }
+      text += length;
+    }
+    if (text < maxPageTextChars && elements < maxPageElements) continue;
+
+    while (remove(last.firstChild));
+    for (; last !== root; last = last.parentNode!) while (remove(last.nextSibling));
+    break;
+  }
+  return cut;
 }
 
 function resolveUrl(rawValue: string | null, baseUrl: string, allowedProtocols: ReadonlySet<string>) {
@@ -254,11 +295,8 @@ function extractLinks(element: Element) {
 }
 
 export function htmlToMarkdown(html: string, url: string, fallbackTitle?: string) {
-  if (html.length > maxSourceHtmlChars) {
-    throw new Error(`HTML document is too large to extract safely (${html.length} characters)`);
-  }
-
-  const dom = new JSDOM(html, { url });
+  const source = cutSource(html);
+  const dom = new JSDOM(source, { url });
   try {
     const document = dom.window.document;
     const selected = selectCandidate(document);
@@ -266,6 +304,7 @@ export function htmlToMarkdown(html: string, url: string, fallbackTitle?: string
       throw new Error("Page did not contain meaningful readable article content");
     }
 
+    const cut = cutLongPage(selected.element) || source.length < html.length;
     normalizeContentUrls(selected.element, url);
     const markdown = turndown
       .turndown(selected.element.innerHTML)
@@ -278,7 +317,9 @@ export function htmlToMarkdown(html: string, url: string, fallbackTitle?: string
     return {
       title: selected.title || document.title || fallbackTitle || url,
       markdown,
-      links: extractLinks(selected.element)
+      links: extractLinks(selected.element),
+      /** Only the start of the page was read. */
+      cut
     };
   } finally {
     dom.window.close();

@@ -131,7 +131,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "422": {
-            "description": "Reading failed after fallback and the target site returned an unsuccessful HTTP response. A successful fallback still returns 200. The target status is preserved in `upstreamStatus`; it is not used as the API response status.",
+            "description": "Reading failed after fallback and the target site returned an unsuccessful HTTP response, or the page takes too long to turn into Markdown. A successful fallback still returns 200. The target status is preserved in `upstreamStatus`; it is not used as the API response status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -168,6 +168,13 @@
                       "error": "Page unavailable (HTTP 503); the target site returned an unsuccessful response.",
                       "code": "PAGE_ACCESS_ERROR",
                       "upstreamStatus": 503
+                    }
+                  },
+                  "pageLimit": {
+                    "summary": "Page over the limits",
+                    "value": {
+                      "error": "Page is too large or takes too long to read.",
+                      "code": "PAGE_LIMIT_EXCEEDED"
                     }
                   }
                 }
@@ -413,21 +420,32 @@
           },
           "markdown": {
             "type": "string",
-            "description": "Readable page content as Markdown"
+            "description": "Readable page content as Markdown: the start of a long page, at most 40,000 characters"
           },
           "links": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/WebPageLink"
-            }
+            },
+            "description": "At most 30 links from the content"
           },
           "truncated": {
             "type": "boolean",
-            "description": "Whether the Markdown response was truncated"
+            "description": "Whether the Markdown does not cover the whole page"
           }
         }
       },
       "WebReadError": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PageAccessError"
+          },
+          {
+            "$ref": "#/components/schemas/PageLimitError"
+          }
+        ]
+      },
+      "PageAccessError": {
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -449,6 +467,24 @@
             "minimum": 100,
             "maximum": 599,
             "description": "HTTP status returned by the target site"
+          }
+        }
+      },
+      "PageLimitError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error",
+          "code"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Description of the limit that the page exceeds"
+          },
+          "code": {
+            "type": "string",
+            "const": "PAGE_LIMIT_EXCEEDED"
           }
         }
       },

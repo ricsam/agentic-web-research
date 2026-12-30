@@ -1,10 +1,14 @@
 import { chromium, type Browser, type Page } from "playwright";
+import { selectBrowserContent } from "./browserContent";
 import {
-  htmlToMarkdown,
   isReadableContent,
-  type ContentMetrics
+  maxPageElements,
+  maxPageTextChars,
+  maxSourceHtmlChars
 } from "./markdown";
 import { PageAccessError } from "./pageAccessError";
+import { PageConverter } from "./pageConverter";
+import { PageLimitError } from "./pageLimitError";
 import { assertSafeHttpUrl, UnsafeUrlError } from "./urlSafety";
 
 export type RenderedPage = {
@@ -13,11 +17,21 @@ export type RenderedPage = {
   title: string;
   markdown: string;
   links: Array<{ title: string; url: string }>;
+  /** Only the start of the page was read. */
+  cut: boolean;
 };
 
 const blockedResourceTypes = new Set(["font", "image", "media"]);
 const userAgent = "Mozilla/5.0 (compatible; agentic-web-research/0.1; +https://github.com/self-hosted/agentic-web-research)";
 const MAX_BROWSER_LAUNCH_TIMEOUT_MS = 15_000;
+/** Longer than any address or label that is of use to a reader. */
+const MAX_ATTRIBUTE_CHARS = 10_000;
+
+type WebRendererOptions = {
+  converter?: PageConverter;
+  /** How long a loaded page may take to hand over its content. */
+  extractionTimeoutMs?: number;
+};
 
 type RenderOptions = {
   timeoutMs: number;
@@ -38,116 +52,45 @@ function isHtmlContentType(contentType: string | null) {
   return contentType.includes("text/html") || contentType.includes("application/xhtml+xml");
 }
 
-type BrowserContentSnapshot = {
-  html: string;
-  title: string;
-  metrics: ContentMetrics;
-};
-
-async function extractBrowserContent(page: Page): Promise<BrowserContentSnapshot> {
-  const snapshot = await page.evaluate(() => {
-    const rootSelector = [
-      "article",
-      "main",
-      '[role="main"]',
-      "#main-content",
-      "#content",
-      ".main-content",
-      ".article-content",
-      ".docs-content",
-      "[data-pagefind-body]"
-    ].join(",");
-    const noiseSelector = [
-      "nav",
-      "aside",
-      "footer",
-      "script",
-      "style",
-      "template",
-      "noscript",
-      "svg",
-      "canvas",
-      "form",
-      "button",
-      "dialog",
-      '[role="navigation"]',
-      '[role="banner"]',
-      '[role="complementary"]',
-      '[role="menu"]',
-      '[role="menuitem"]',
-      "[hidden]",
-      '[aria-hidden="true"]',
-      '[aria-label*="breadcrumb" i]',
-      '[class*="sidebar" i]',
-      '[id*="sidebar" i]',
-      '[class*="breadcrumb" i]',
-      '[id*="breadcrumb" i]',
-      '[class*="table-of-contents" i]',
-      '[id*="table-of-contents" i]',
-      '[class*="dropdown" i]',
-      '[class~="toc"]',
-      "#toc"
-    ].join(",");
-    const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
-    const metricsFor = (element: Element) => {
-      const textLength = normalize(element.textContent).length;
-      const linkTextLength = Array.from(element.querySelectorAll("a"))
-        .reduce((total, link) => total + normalize(link.textContent).length, 0);
-      return {
-        textLength,
-        linkTextLength,
-        paragraphCount: element.querySelectorAll("p").length,
-        headingCount: element.querySelectorAll("h1, h2, h3, h4, h5, h6").length,
-        preformattedCount: element.querySelectorAll("pre").length,
-        tableCount: element.querySelectorAll("table").length,
-        blockquoteCount: element.querySelectorAll("blockquote").length,
-        listItemCount: element.querySelectorAll("li").length
-      };
-    };
-    const score = (metrics: ContentMetrics) => {
-      const nonLinkTextLength = Math.max(0, metrics.textLength - metrics.linkTextLength);
-      return (
-        nonLinkTextLength +
-        metrics.paragraphCount * 120 +
-        metrics.headingCount * 80 +
-        metrics.preformattedCount * 160 +
-        metrics.tableCount * 200 +
-        metrics.blockquoteCount * 80 -
-        metrics.linkTextLength * 0.75 -
-        Math.max(0, metrics.listItemCount - 20) * 8
-      );
-    };
-    const prepare = (element: Element) => {
-      const style = window.getComputedStyle(element);
-      if (style.display === "none" || style.visibility === "hidden") return null;
-      const clone = element.cloneNode(true) as Element;
-      clone.querySelectorAll(noiseSelector).forEach((node) => node.remove());
-      const metrics = metricsFor(clone);
-      return {
-        html: clone.outerHTML,
-        title: normalize(clone.querySelector("h1")?.textContent) || document.title || location.href,
-        metrics,
-        score: score(metrics)
-      };
-    };
-
-    const roots = Array.from(new Set(document.querySelectorAll(rootSelector)));
-    const semanticCandidates = roots
-      .map(prepare)
-      .filter((candidate): candidate is NonNullable<typeof candidate> => Boolean(candidate?.metrics.textLength));
-    const bodyCandidate = document.body ? prepare(document.body) : null;
-    const candidates = semanticCandidates.length
-      ? semanticCandidates
-      : bodyCandidate
-        ? [bodyCandidate]
-        : [];
-    return candidates.sort((a, b) => b.score - a.score)[0] ?? null;
+async function extractBrowserContent(page: Page) {
+  const content = await page.evaluate(selectBrowserContent, {
+    maxTextChars: maxPageTextChars,
+    maxElements: maxPageElements,
+    maxAttributeChars: MAX_ATTRIBUTE_CHARS
   });
-
-  if (!snapshot || !isReadableContent(snapshot.metrics)) {
+  if (!content || !isReadableContent(content.metrics)) {
     throw new Error("Page did not contain meaningful readable article content after rendering");
   }
-  return snapshot;
+  return content;
+}
+
+/** A page's own scripts can keep it from ever answering. */
+async function withinTime<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new PageLimitError()), timeoutMs);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The HTML of a response, or as much of it as is read of a page: a response
+ * may go on without end. */
+async function readHtml(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let html = "";
+  while (html.length <= maxSourceHtmlChars) {
+    const { done, value } = await reader.read();
+    if (done) return html + decoder.decode();
+    html += decoder.decode(value, { stream: true });
+  }
+  void reader.cancel().catch(() => undefined);
+  return html;
 }
 
 function combineRenderErrors(primary: unknown, fallback: unknown) {
@@ -163,6 +106,8 @@ function combineRenderErrors(primary: unknown, fallback: unknown) {
       cause: new AggregateError([primary, fallback], "Browser and fallback fetch failed")
     });
   }
+  const pageLimitError = [primary, fallback].find((error) => error instanceof PageLimitError);
+  if (pageLimitError) return pageLimitError;
   const primaryMessage = primary instanceof Error ? primary.message : String(primary);
   const fallbackMessage = fallback instanceof Error ? fallback.message : String(fallback);
   return new Error(`${primaryMessage}; fallback fetch also failed: ${fallbackMessage}`);
@@ -203,8 +148,16 @@ async function fetchHtmlWithSafeRedirects(
 
 export class WebRenderer {
   private browserPromise: Promise<Browser> | null = null;
+  private readonly converter: PageConverter;
+  private readonly extractionTimeoutMs: number;
 
-  constructor(private readonly headless: boolean) {}
+  constructor(
+    private readonly headless: boolean,
+    { converter = new PageConverter(), extractionTimeoutMs = 10_000 }: WebRendererOptions = {}
+  ) {
+    this.converter = converter;
+    this.extractionTimeoutMs = extractionTimeoutMs;
+  }
 
   async render(inputUrl: string, options: RenderOptions): Promise<RenderedPage> {
     throwIfAborted(options.signal);
@@ -222,6 +175,12 @@ export class WebRenderer {
   }
 
   private async renderWithFetch(inputUrl: string, safeUrl: URL, options: RenderOptions): Promise<RenderedPage> {
+    const { html, finalUrl } = await this.fetchPage(safeUrl, options);
+    const converted = await this.converter.convert({ html, url: finalUrl }, options.signal);
+    return { url: inputUrl, finalUrl, ...converted };
+  }
+
+  private async fetchPage(safeUrl: URL, options: RenderOptions) {
     const controller = new AbortController();
     const abort = () => controller.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", abort, { once: true });
@@ -237,18 +196,10 @@ export class WebRenderer {
         throw new Error(`Unsupported content type: ${response.headers.get("content-type") ?? "unknown"}`);
       }
 
-      const html = await response.text();
+      const html = await readHtml(response);
       const finalUrlString = response.url || finalUrl.toString();
       await assertSafeHttpUrl(finalUrlString, options.allowPrivateNetworks);
-      const converted = htmlToMarkdown(html, finalUrlString);
-
-      return {
-        url: inputUrl,
-        finalUrl: finalUrlString,
-        title: converted.title || finalUrlString,
-        markdown: converted.markdown,
-        links: converted.links
-      };
+      return { html, finalUrl: finalUrlString };
     } finally {
       clearTimeout(timeout);
       options.signal?.removeEventListener("abort", abort);
@@ -256,6 +207,15 @@ export class WebRenderer {
   }
 
   private async renderWithBrowser(inputUrl: string, safeUrl: URL, options: RenderOptions): Promise<RenderedPage> {
+    const { content, finalUrl } = await this.openPage(safeUrl, options);
+    const converted = await this.converter.convert(
+      { html: content.html, url: finalUrl, title: content.title },
+      options.signal
+    );
+    return { url: inputUrl, finalUrl, ...converted, cut: content.cut || converted.cut };
+  }
+
+  private async openPage(safeUrl: URL, options: RenderOptions) {
     const browser = await this.browser(Math.min(options.timeoutMs, MAX_BROWSER_LAUNCH_TIMEOUT_MS));
     const context = await browser.newContext({
       userAgent
@@ -278,36 +238,36 @@ export class WebRenderer {
       }
     });
     const page = await context.newPage();
+    // A page that wants more memory than one may have loses its process.
+    const crash = new Promise<never>((_resolve, reject) => {
+      page.once("crash", () => reject(new PageLimitError()));
+    });
 
     try {
-      const response = await page.goto(safeUrl.toString(), {
-        waitUntil: "commit",
-        timeout: options.timeoutMs
-      });
-      if (response && !response.ok()) throw new PageAccessError(response.status());
-      await page.waitForLoadState("domcontentloaded", { timeout: bodyWaitMs(options.timeoutMs) }).catch(() => undefined);
-      await page.waitForLoadState("networkidle", { timeout: networkIdleGraceMs(options.timeoutMs) }).catch(() => undefined);
-      await page.locator("body").waitFor({ state: "attached", timeout: bodyWaitMs(options.timeoutMs) }).catch(() => undefined);
-      const finalUrl = page.url();
-      await assertSafeHttpUrl(finalUrl, options.allowPrivateNetworks);
-      const fallbackTitle = await page.title();
-      const snapshot = await extractBrowserContent(page);
-      const converted = htmlToMarkdown(snapshot.html, finalUrl, snapshot.title || fallbackTitle);
-
-      return {
-        url: inputUrl,
-        finalUrl,
-        title: converted.title || fallbackTitle || finalUrl,
-        markdown: converted.markdown,
-        links: converted.links
-      };
+      return await Promise.race([crash, this.readPage(page, safeUrl, options)]);
     } finally {
       options.signal?.removeEventListener("abort", abort);
       await context.close();
     }
   }
 
+  private async readPage(page: Page, safeUrl: URL, options: RenderOptions) {
+    const response = await page.goto(safeUrl.toString(), {
+      waitUntil: "commit",
+      timeout: options.timeoutMs
+    });
+    if (response && !response.ok()) throw new PageAccessError(response.status());
+    await page.waitForLoadState("domcontentloaded", { timeout: bodyWaitMs(options.timeoutMs) }).catch(() => undefined);
+    await page.waitForLoadState("networkidle", { timeout: networkIdleGraceMs(options.timeoutMs) }).catch(() => undefined);
+    await page.locator("body").waitFor({ state: "attached", timeout: bodyWaitMs(options.timeoutMs) }).catch(() => undefined);
+    const finalUrl = page.url();
+    await assertSafeHttpUrl(finalUrl, options.allowPrivateNetworks);
+    const content = await withinTime(extractBrowserContent(page), this.extractionTimeoutMs);
+    return { content, finalUrl };
+  }
+
   async close() {
+    this.converter.close();
     const browserPromise = this.browserPromise;
     this.browserPromise = null;
     if (!browserPromise) return;

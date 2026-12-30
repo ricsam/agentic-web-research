@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { htmlToMarkdown } from "./markdown";
+import {
+  htmlToMarkdown,
+  maxPageElements,
+  maxPageTextChars,
+  maxSourceHtmlChars
+} from "./markdown";
 
 function cloudflareStyleDocument(
   articleText: string,
@@ -193,5 +198,53 @@ describe("htmlToMarkdown", () => {
     );
     expect(result.markdown).not.toContain("diagram.svg");
     expect(result.markdown).not.toContain("![");
+  });
+
+  test("reads only the start of a very long article", () => {
+    const paragraph = (index: number) =>
+      `<p>Paragraph ${index}: ${"some words that go on for a while. ".repeat(20)}</p>`;
+    const paragraphs = Array.from({ length: 1_000 }, (_, index) => paragraph(index));
+    const read = (count: number) =>
+      htmlToMarkdown(
+        `<main><h1>Long article</h1>${paragraphs.slice(0, count).join("")}</main>`,
+        "https://example.com/article"
+      );
+
+    const long = read(1_000);
+    expect(long.cut).toBe(true);
+    expect(long.markdown.length).toBeGreaterThan(maxPageTextChars);
+    expect(long.markdown.length).toBeLessThan(maxPageTextChars * 1.1);
+
+    const short = read(100);
+    expect(short.cut).toBe(false);
+    expect(long.markdown).toStartWith(short.markdown);
+  });
+
+  test("reads the start of a source with too many elements or characters", () => {
+    const start = "<main><h1>Huge source</h1><p>The first paragraph says what this is about.</p>";
+    const sources = [
+      start + "<b>x</b>".repeat(maxPageElements * 3),
+      `${start}<pre>${"0123456789 ".repeat(maxSourceHtmlChars / 10)}</pre>`
+    ];
+
+    for (const source of sources) {
+      const result = htmlToMarkdown(source, "https://example.com/huge");
+      expect(result.cut).toBe(true);
+      expect(result.title).toBe("Huge source");
+      expect(result.markdown).toContain("what this is about");
+      expect(result.markdown.length).toBeLessThan(maxPageTextChars * 2);
+    }
+  });
+
+  test("prefers a page's own main content to other text that is longer", () => {
+    const result = htmlToMarkdown(
+      `<html><body>
+        <div>${"<p>Comments of readers that go on for much longer than the page itself.</p>".repeat(50)}</div>
+        <main><h1>Release notes</h1><p>Version 2 reads large pages faster.</p></main>
+      </body></html>`,
+      "https://example.com/notes"
+    );
+
+    expect(result.markdown).toBe("# Release notes\n\nVersion 2 reads large pages faster.");
   });
 });

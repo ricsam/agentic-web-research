@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { Browser } from "playwright";
 import { WebRenderer } from "./renderer";
 import { PageAccessError } from "./pageAccessError";
+import { PageConverter } from "./pageConverter";
+import { PageLimitError } from "./pageLimitError";
 import { UnsafeUrlError } from "./urlSafety";
 
 // Instance-local doubles keep fallback tests independent of installed Chromium.
@@ -15,6 +17,24 @@ function internals(renderer: WebRenderer) {
 
 const options = { timeoutMs: 5000, allowPrivateNetworks: true };
 const readableHtml = "<main><h1>Readable page</h1><p>This article contains meaningful readable content, even when served with an error status.</p></main>";
+
+// A browser whose page is loaded and answers `evaluate` as told.
+function browserWithPage(evaluate: () => Promise<unknown>) {
+  const state = { closed: false, crash: () => {} };
+  const context = {
+    route: async () => {},
+    newPage: async () => ({
+      once: (_event: "crash", listener: () => void) => { state.crash = listener; },
+      goto: async () => ({ ok: () => true, status: () => 200 }),
+      waitForLoadState: async () => {},
+      locator: () => ({ waitFor: async () => {} }),
+      url: () => "https://example.com/final",
+      evaluate
+    }),
+    close: async () => { state.closed = true; }
+  };
+  return { state, browser: { newContext: async () => context } as unknown as Browser };
+}
 
 describe("WebRenderer", () => {
   test.each([401, 403, 404, 429, 500, 503])("preserves fallback HTTP %i after browser extraction fails", async (status) => {
@@ -46,6 +66,7 @@ describe("WebRenderer", () => {
     const context = {
       route: async () => {},
       newPage: async () => ({
+        once: () => {},
         goto: async () => ({ ok: () => false, status: () => status }),
         waitForLoadState: async () => {},
         locator: () => ({ waitFor: async () => {} }),
@@ -167,6 +188,116 @@ describe("WebRenderer", () => {
       await renderer.close();
     } finally {
       await server.stop();
+    }
+  });
+
+  test("closes the page before it converts what the page handed over", async () => {
+    const { browser, state } = browserWithPage(async () => ({
+      html: "<main><h1>From the browser</h1><p>The start of a page that goes on.</p></main>",
+      title: "From the browser",
+      metrics: { textLength: 5000, linkTextLength: 0, paragraphCount: 1, headingCount: 1 },
+      cut: true
+    }));
+    let closedBefore = false;
+    const converter = new PageConverter();
+    const convert = converter.convert.bind(converter);
+    converter.convert = (page, signal) => {
+      closedBefore = state.closed;
+      return convert(page, signal);
+    };
+    const renderer = new WebRenderer(true, { converter });
+    internals(renderer).browser = async () => browser;
+    try {
+      expect(await renderer.render("https://example.com/", options)).toEqual({
+        url: "https://example.com/",
+        finalUrl: "https://example.com/final",
+        title: "From the browser",
+        markdown: "# From the browser\n\nThe start of a page that goes on.",
+        links: [],
+        cut: true
+      });
+      expect(closedBefore).toBe(true);
+    } finally {
+      await renderer.close();
+    }
+  });
+
+  test("falls back when a page's own scripts keep it from answering", async () => {
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(readableHtml, { headers: { "content-type": "text/html" } })
+    });
+    const { browser, state } = browserWithPage(() => new Promise(() => undefined));
+    const renderer = new WebRenderer(true, { extractionTimeoutMs: 50 });
+    internals(renderer).browser = async () => browser;
+    try {
+      const result = await renderer.render(server.url.toString(), options);
+      expect(result.title).toBe("Readable page");
+      expect(state.closed).toBe(true);
+
+      internals(renderer).renderWithFetch = async () => { throw new Error("no readable content"); };
+      await expect(renderer.render(server.url.toString(), options)).rejects.toBeInstanceOf(PageLimitError);
+    } finally {
+      await renderer.close();
+      await server.stop(true);
+    }
+  });
+
+  test("falls back at once when a page loses its process", async () => {
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(readableHtml, { headers: { "content-type": "text/html" } })
+    });
+    const { browser, state } = browserWithPage(() => {
+      state.crash();
+      return new Promise(() => undefined);
+    });
+    const renderer = new WebRenderer(true);
+    internals(renderer).browser = async () => browser;
+    try {
+      const result = await renderer.render(server.url.toString(), options);
+      expect(result.title).toBe("Readable page");
+      expect(state.closed).toBe(true);
+    } finally {
+      await renderer.close();
+      await server.stop(true);
+    }
+  });
+
+  test("reads only the start of a response that never ends", async () => {
+    let sent = 0;
+    let cancelled = false;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => {
+        const paragraph = new TextEncoder().encode(`<p>${"Words that go on. ".repeat(500)}</p>`);
+        const body = new ReadableStream<Uint8Array>({
+          start: (controller) => controller.enqueue(new TextEncoder().encode("<main><h1>Endless</h1>")),
+          pull: async (controller) => {
+            sent += paragraph.length;
+            controller.enqueue(paragraph);
+            await Bun.sleep(0);
+          },
+          cancel: () => { cancelled = true; }
+        });
+        return new Response(body, { headers: { "content-type": "text/html" } });
+      }
+    });
+    const renderer = new WebRenderer(true);
+    internals(renderer).renderWithBrowser = async () => { throw new Error("browser failure"); };
+    try {
+      const result = await renderer.render(server.url.toString(), options);
+      expect(result.title).toBe("Endless");
+      expect(result.cut).toBe(true);
+      expect(sent).toBeGreaterThan(2_000_000);
+      for (let waited = 0; !cancelled && waited < 2_000; waited += 20) await Bun.sleep(20);
+      expect(cancelled).toBe(true);
+    } finally {
+      await renderer.close();
+      await server.stop(true);
     }
   });
 });

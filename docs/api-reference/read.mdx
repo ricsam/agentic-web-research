@@ -14,6 +14,10 @@ curl https://research.example.com/v1/read \
 
 A successful request returns `200 OK` with the requested URL, final URL after redirects, title, Markdown, discovered links, and a `truncated` flag.
 
+## Long pages
+
+The response holds at most 40,000 characters of Markdown and 30 links. The reader takes in the start of a long page only: the first 100,000 characters of its text, or its first 20,000 elements. `truncated` is `true` when the Markdown does not cover the whole page, and the Markdown then ends with `[Content truncated]`.
+
 ## Target-page errors
 
 If reading fails after fallback and the target returned an unsuccessful HTTP response, the API returns `422 Unprocessable Content`. A successful fallback still returns `200 OK`:
@@ -36,5 +40,18 @@ The target HTTP status remains in `upstreamStatus`; it does not become the API r
 | Other unsuccessful status | `Page unavailable (HTTP <status>); the target site returned an unsuccessful response.` |
 
 The reader accesses target sites anonymously. Your research API key authenticates you to this service, but it does not sign the reader into target sites. For private GitHub content, use an authenticated GitHub tool. A target `404` may mean that content is private or missing; the reader cannot distinguish between them.
+
+## Pages over the limits
+
+A page that takes too long to turn into Markdown also returns `422 Unprocessable Content`. Another request for the same page most likely returns the same error:
+
+```json
+{
+  "error": "Page is too large or takes too long to read.",
+  "code": "PAGE_LIMIT_EXCEEDED"
+}
+```
+
+## Other errors
 
 API authentication errors remain `401 Unauthorized`. Unexpected internal errors return a generic `500 Internal Server Error`.

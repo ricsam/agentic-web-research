@@ -152,7 +152,8 @@ export function clampDemoRequest(
 export function formatWebReadResult(
   rendered: Awaited<ReturnType<WebRenderer["render"]>>,
 ): WebReadResult {
-  const truncated = rendered.markdown.length > MAX_READ_MARKDOWN_CHARS;
+  const truncated =
+    rendered.cut || rendered.markdown.length > MAX_READ_MARKDOWN_CHARS;
   return {
     url: rendered.url,
     finalUrl: rendered.finalUrl,
