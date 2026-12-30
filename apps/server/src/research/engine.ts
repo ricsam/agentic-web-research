@@ -14,6 +14,7 @@ import type { Database } from "../db/database";
 import { hasProviderCredentials } from "../db/database";
 import type { SseEmitter } from "../utils/sse";
 import { Semaphore } from "../utils/semaphore";
+import type { RenderedPage } from "./renderer";
 import { searchWeb } from "./search";
 import type { ResearchRuntime } from "./runtime";
 
@@ -62,9 +63,9 @@ function formatSearchResults(results: SearchResult[]) {
     .join("\n\n");
 }
 
-function trimMarkdown(markdown: string) {
+function trimMarkdown({ markdown, cut }: RenderedPage) {
   const maxChars = 45000;
-  return markdown.length > maxChars
+  return cut || markdown.length > maxChars
     ? `${markdown.slice(0, maxChars)}\n\n[Content truncated]`
     : markdown;
 }
@@ -319,7 +320,7 @@ export async function runResearch(input: ResearchRunInput) {
                 url: rendered.finalUrl,
                 title: rendered.title,
                 depth,
-                markdown: trimMarkdown(rendered.markdown),
+                markdown: trimMarkdown(rendered),
                 links: rendered.links.slice(0, 30),
               };
             } catch (error) {

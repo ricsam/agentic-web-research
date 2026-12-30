@@ -263,11 +263,13 @@ export type WebReadResult = {
 };
 
 /** HTTP 422 response when a target page returns an unsuccessful HTTP status. */
-export type WebReadError = {
-  error: string;
-  code: "PAGE_ACCESS_ERROR";
-  upstreamStatus: number;
-};
+export type WebReadError =
+  | {
+      error: string;
+      code: "PAGE_ACCESS_ERROR";
+      upstreamStatus: number;
+    }
+  | { error: string; code: "PAGE_LIMIT_EXCEEDED" };
 
 export type ResearchSource = {
   url: string;

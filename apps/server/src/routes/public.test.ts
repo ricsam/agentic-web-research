@@ -5,6 +5,7 @@ import { ResearchDefaultsSchema } from "@agentic-web-research/core";
 import { hashApiKey } from "../auth/keys";
 import type { Database } from "../db/database";
 import { registerErrorHandler } from "../errorHandler";
+import { PageLimitError } from "../research/pageLimitError";
 import { createResearchRuntime } from "../research/runtime";
 import type { WebRenderer } from "../research/renderer";
 import {
@@ -156,6 +157,22 @@ describe("POST /v1/read", () => {
     } finally {
       await app.close();
       await server.stop(true);
+    }
+  });
+
+  test("reports a page over the limits as a structured 422", async () => {
+    const { app, runtime } = await readRouteHarness();
+    runtime.renderer.render = async () => { throw new PageLimitError(); };
+    try {
+      const response = await app.inject(readRequest("https://example.com/"));
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toEqual({
+        error: "Page is too large or takes too long to read.",
+        code: "PAGE_LIMIT_EXCEEDED"
+      });
+      expect(runtime.pageRenders.activeCount).toBe(0);
+    } finally {
+      await app.close();
     }
   });
 
@@ -408,10 +425,31 @@ describe("public demo research helpers", () => {
         title: `Link ${index}`,
         url: `https://example.com/${index}`,
       })),
+      cut: false,
     });
 
     expect(result.truncated).toBe(true);
     expect(result.markdown).toEndWith("[Content truncated]");
     expect(result.links).toHaveLength(30);
+  });
+
+  test("says that a page was cut, however short the result is", async () => {
+    const { formatWebReadResult } = await import("./public");
+    const page = {
+      url: "https://example.com/table",
+      finalUrl: "https://example.com/table",
+      title: "Table",
+      markdown: "1\n\n2",
+      links: [],
+    };
+
+    expect(formatWebReadResult({ ...page, cut: true })).toMatchObject({
+      markdown: "1\n\n2\n\n[Content truncated]",
+      truncated: true,
+    });
+    expect(formatWebReadResult({ ...page, cut: false })).toMatchObject({
+      markdown: "1\n\n2",
+      truncated: false,
+    });
   });
 });

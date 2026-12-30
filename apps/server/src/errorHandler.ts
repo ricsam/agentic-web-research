@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { ZodError } from "zod";
 import type { WebReadError } from "@agentic-web-research/core";
 import { PageAccessError } from "./research/pageAccessError";
+import { PageLimitError } from "./research/pageLimitError";
 import { RequestLlmConfigError } from "./research/requestLlm";
 import { UnsafeUrlError } from "./research/urlSafety";
 
@@ -26,6 +27,10 @@ export function registerErrorHandler(app: FastifyInstance) {
         code: error.code,
         upstreamStatus: error.upstreamStatus,
       };
+      return reply.code(422).send(body);
+    }
+    if (error instanceof PageLimitError) {
+      const body: WebReadError = { error: error.message, code: error.code };
       return reply.code(422).send(body);
     }
     if (

@@ -71,7 +71,7 @@ Endpoint: `POST <website>/v1/read`
 }
 ```
 
-The JSON response contains the requested and final URLs, page title, readable Markdown, discovered links, and a `truncated` flag. Only public HTTP and HTTPS URLs are allowed.
+The JSON response contains the requested and final URLs, page title, readable Markdown, discovered links, and a `truncated` flag. It holds the start of a long page: at most 40,000 characters of Markdown and 30 links. `truncated` is `true` when the Markdown does not cover the whole page. Only public HTTP and HTTPS URLs are allowed.
 
 The reader accesses target sites anonymously. A research API key authenticates the client to this service but does not sign the reader into a target site. For private GitHub content, use an authenticated GitHub tool. Do not infer whether a target `404` means private or missing.
 
@@ -86,6 +86,8 @@ When reading fails after fallback and the target returned an unsuccessful HTTP r
 ```
 
 Error messages are `Page access denied (HTTP 403); the site may require authentication or block automated access.` for target `403`, `Page requires authentication (HTTP 401).` for target `401`, and `Page unavailable (HTTP <status>); the target site returned an unsuccessful response.` for other unsuccessful target statuses.
+
+A page that takes too long to turn into Markdown also returns HTTP `422`, with `error` and `code` (`PAGE_LIMIT_EXCEEDED`) only. Do not request the same page again.
 
 ## Authenticated research API
 

@@ -22,6 +22,9 @@ COPY . .
 RUN bun run build:admin
 RUN cd apps/server \
   && bun node_modules/playwright/cli.js install --with-deps chromium \
+  && chromium="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell)" \
+  && mv "$chromium" "$chromium.bin" \
+  && cp /app/deploy/image/chrome-headless-shell.sh "$chromium" \
   && bun -e "const { chromium } = require('playwright'); const browser = await chromium.launch({ headless: true }); await browser.close();" \
   && rm -rf /var/lib/apt/lists/*
 
